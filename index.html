@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="beacon-build" content="14"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta charset="utf-8"><meta name="beacon-build" content="15"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>BEACON | Interactive Login</title>
 <style>
 /* 1. Scene and responsive layout */
@@ -119,6 +119,7 @@ const doorMotion=document.getElementById('doorMotion'),doorCtx=doorMotion.getCon
 const reduce=matchMedia('(prefers-reduced-motion: reduce)'), mobile=matchMedia('(max-width:650px)'), tablet=matchMedia('(min-width:651px) and (max-width:1100px) and (orientation:portrait), (min-width:651px) and (max-width:1400px) and (orientation:landscape) and (any-pointer:coarse)'), touch=matchMedia('(any-pointer:coarse)');
 let fallbackCanvas=null, fallbackCtx=null;let open=false, animating=false, transitionStart=0, previousAngle=0, revealed=false, raf=0, W=0,H=0, scale=1, gl=null, uniforms=null, lastAngle=0, fallback=false,idleOffset=Math.PI;
 let doorProgress=0,doorFrom=0,doorTarget=0,doorStart=0,doorDuration=1400,lastDoorPose=-1,lastDoorWidth=0,lastDoorHeight=0,interiorReady=false,rearReady=false;
+let aimTarget=null, lastPitch=.10,lastAimMix=0,fromPitch=.10,fromAimMix=0,releaseStart=0;
 const start=performance.now();
 const smooth=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t)};
 
@@ -158,8 +159,30 @@ function layout(){
 }
 function queueLayout(){if(layoutFrame)return;layoutFrame=requestAnimationFrame(()=>{layoutFrame=0;layout()})}
 
-function resize(){const rect=scene.getBoundingClientRect();scale=Math.min(devicePixelRatio||1,1.5,Math.sqrt(3000000/Math.max(1,rect.width*rect.height))); W=Math.max(1,Math.round(rect.width*scale));H=Math.max(1,Math.round(rect.height*scale));for(const c of [ocean,fx,fixture,doorMotion,...(fallbackCanvas?[fallbackCanvas]:[])]){if(c.width!==W)c.width=W;if(c.height!==H)c.height=H}if(gl)gl.viewport(0,0,W,H)}
-if(window.ResizeObserver)new ResizeObserver(resize).observe(scene);
+// Resolve the actual login-card center in the same coordinate system as the lighthouse.
+function measureAimTarget(){
+  if(!(shell.classList.contains('portrait-view')||tablet.matches)||!panel.offsetWidth||!panel.offsetHeight){
+    aimTarget=null;return;
+  }
+  const sr=scene.getBoundingClientRect(), parent=panel.offsetParent;
+  if(!parent||!sr.width||!sr.height){aimTarget=null;return;}
+  const pr=parent.getBoundingClientRect();
+  aimTarget={x:(pr.left+panel.offsetLeft+panel.offsetWidth/2-sr.left)*W/sr.width,
+             y:(pr.top+panel.offsetTop+panel.offsetHeight/2-sr.top)*H/sr.height};
+}
+function chooseAim(target,W,H){
+  if(!target)return {yaw:.18,pitch:.10,mix:0};
+  const dx=target.x-W*.18,dy=target.y-H*.128;
+  const d=Math.hypot(dx,dy);
+  if(d<1)return {yaw:.18,pitch:.10,mix:0};
+  // Keep the lens outward-facing; tilt its rigid optical axis toward the card.
+  const limit=Math.cos(.36), factor=Math.min(1.35,limit*d/Math.max(.001,Math.abs(dx)));
+  const ax=dx/d*factor, ay=dy/d*factor;
+  const yaw=Math.acos(Math.max(-1,Math.min(1,ax)));
+  return {yaw,pitch:ay-.12*Math.sin(yaw),mix:1};
+}
+function resize(){const rect=scene.getBoundingClientRect();scale=Math.min(devicePixelRatio||1,1.5,Math.sqrt(3000000/Math.max(1,rect.width*rect.height))); W=Math.max(1,Math.round(rect.width*scale));H=Math.max(1,Math.round(rect.height*scale));for(const c of [ocean,fx,fixture,doorMotion,...(fallbackCanvas?[fallbackCanvas]:[])]){if(c.width!==W)c.width=W;if(c.height!==H)c.height=H}if(gl)gl.viewport(0,0,W,H);measureAimTarget()}
+if(window.ResizeObserver){new ResizeObserver(resize).observe(scene);new ResizeObserver(measureAimTarget).observe(panel);}
 mobile.addEventListener('change',queueLayout);tablet.addEventListener('change',queueLayout);
 window.addEventListener('resize',queueLayout,{passive:true});
 window.addEventListener('orientationchange',queueLayout,{passive:true});
@@ -222,9 +245,9 @@ if(cycle>.72)continue;
 for(let i=0;i<36;i++){let z=(Math.sin((i+1)*91.7+j*31.9)*43758.5453)%1;z=Math.abs(z);let travel=(i%11)/10;let life=Math.max(0,1-cycle/.72);let px=(x+(z-.5)*.025+travel*cycle*.036)*W;let py=(y-h*rise*travel+h*cycle*cycle*.3)*H;let rr=Math.max(.38,(.45+z)*W/1550);ctx.fillStyle='rgba(206,226,241,'+(life*(.035+z*.20))+')';ctx.beginPath();ctx.ellipse(px,py,rr,rr*.65,0,0,7);ctx.fill();}
 }}
 // Rigid optical head and synchronized volumetric lighting.
-function drawLamp(angle){
+function drawLamp(angle,pitch=.10){
   lamp.clearRect(0,0,W,H);
-  const unit=Math.min(W/1672,H/941),cx=W*.18,cy=H*.128,r=22.1*unit,L=48*unit,pitch=.10;
+  const unit=Math.min(W/1672,H/941),cx=W*.18,cy=H*.128,r=22.1*unit,L=48*unit;
   const dx=Math.cos(angle),dz=Math.sin(angle),n=Math.sqrt(1+pitch*pitch);
   // One rigid physical model. Its axis, surface normals, rims and caps rotate together.
   const A=[dx/n,pitch/n,dz/n], B=[-dz,0,dx], C=[-pitch*dx/n,1/n,-pitch*dz/n];
@@ -309,7 +332,7 @@ function drawLamp(angle){
     lamp.restore();
   }
   // Bound the apparent beam to the same optical axis and physical front rim.
-  return {x:front[0],y:front[1],front:facing,dx:dx,dy:(H*.37)/(W*.62)+.08*dz};
+  return {x:front[0],y:front[1],front:facing,dx:dx,dy:(H*.37)/(W*.62)+.08*dz,axisY:pitch+.12*dz};
 }
 // Photograph-space silhouette. A rear-directed ray is rendered behind the tower,
 // never as a transparent layer painted across its masonry or glass.
@@ -453,17 +476,30 @@ updateDoor(now);
 let t=(now-start)/1000, still=reduce.matches;
 if(gl&&uniforms){gl.uniform1f(uniforms.time,still?0:t);gl.uniform1f(uniforms.still,still?1:0);gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}else if(fallback)fallbackWater(still?0:t);
 const idle=still?Math.PI:idleOffset+t*.65;
-let angle=idle;
-if(open){let k=still?1:smooth(0,1,(now-transitionStart)/1700);let target=.18;let diff=((target-previousAngle+Math.PI)%(Math.PI*2)+Math.PI*2)%(Math.PI*2)-Math.PI;angle=previousAngle+k*diff;
-if(k>=.76&&!revealed){revealed=true;panel.classList.add('revealed');panel.inert=false;panel.removeAttribute('aria-hidden');}
-if(k===1&&animating){animating=false;scene.classList.remove('opening');handle.setAttribute('aria-expanded','true');if(!touch.matches)document.getElementById('username').focus({preventScroll:true});}
+let angle=idle,pitch=.10,mix=0;
+if(open){
+  const k=still?1:smooth(0,1,(now-transitionStart)/1700);
+  const aim=chooseAim(aimTarget,W,H);
+  const diff=((aim.yaw-previousAngle+Math.PI)%(Math.PI*2)+Math.PI*2)%(Math.PI*2)-Math.PI;
+  angle=previousAngle+k*diff;
+  pitch=fromPitch+(aim.pitch-fromPitch)*k;
+  mix=fromAimMix+(aim.mix-fromAimMix)*k;
+  if(k>=.76&&!revealed){revealed=true;panel.classList.add('revealed');panel.inert=false;panel.removeAttribute('aria-hidden');measureAimTarget();}
+  if(k===1&&animating){animating=false;scene.classList.remove('opening');handle.setAttribute('aria-expanded','true');if(!touch.matches)document.getElementById('username').focus({preventScroll:true});}
+}else if(releaseStart){
+  const k=still?1:smooth(0,1,(now-releaseStart)/600);
+  pitch=.10+(fromPitch-.10)*(1-k);mix=fromAimMix*(1-k);
+  if(k===1)releaseStart=0;
 }
-lastAngle=angle;const origin=drawLamp(angle);ctx.clearRect(0,0,W,H);beam(t,angle,origin);spray(t);
+lastAngle=angle;lastPitch=pitch;lastAimMix=mix;
+const origin=drawLamp(angle,pitch);
+origin.dy=origin.dy*(1-mix)+origin.axisY*mix;
+ctx.clearRect(0,0,W,H);beam(t,angle,origin);spray(t);
 raf=requestAnimationFrame(render)
 }
 // Accessible, reversible door interaction; this is a UI demo, not authentication.
-function activate(){if(open)return;aimDoor(1);open=true;animating=true;previousAngle=lastAngle;transitionStart=performance.now();scene.classList.add('opening');requestAnimationFrame(()=>{if(open)scene.classList.add('open')});handle.setAttribute('aria-expanded','true');updateDoorLabel();if(reduce.matches)scene.classList.remove('opening');}
-function closeDoor(){if(!open)return;aimDoor(0);idleOffset=lastAngle-(performance.now()-start)/1000*.65;open=false;animating=false;revealed=false;scene.classList.remove('open','opening');panel.classList.remove('revealed');panel.inert=true;panel.setAttribute('aria-hidden','true');handle.setAttribute('aria-expanded','false');updateDoorLabel();login.reset();submitted=false;status.textContent='';handle.focus({preventScroll:true})}
+function activate(){if(open)return;aimDoor(1);measureAimTarget();fromPitch=lastPitch;fromAimMix=lastAimMix;releaseStart=0;open=true;animating=true;previousAngle=lastAngle;transitionStart=performance.now();scene.classList.add('opening');requestAnimationFrame(()=>{if(open)scene.classList.add('open')});handle.setAttribute('aria-expanded','true');updateDoorLabel();if(reduce.matches)scene.classList.remove('opening');}
+function closeDoor(){if(!open)return;aimDoor(0);fromPitch=lastPitch;fromAimMix=lastAimMix;releaseStart=performance.now();idleOffset=lastAngle-(performance.now()-start)/1000*.65;open=false;animating=false;revealed=false;scene.classList.remove('open','opening');panel.classList.remove('revealed');panel.inert=true;panel.setAttribute('aria-hidden','true');handle.setAttribute('aria-expanded','false');updateDoorLabel();login.reset();submitted=false;status.textContent='';handle.focus({preventScroll:true})}
 handle.addEventListener('click',()=>open?closeDoor():activate());
 
 // All user-visible labels and accessibility messages are localized in one place.
