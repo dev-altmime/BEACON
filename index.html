@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta charset="utf-8"><meta name="beacon-build" content="14"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>BEACON | Interactive Login</title>
 <style>
 /* 1. Scene and responsive layout */
@@ -64,6 +64,28 @@
 }
 
 @supports (height:100dvh){@media (min-width:651px) and (max-width:1100px) and (orientation:portrait), (min-width:651px) and (max-width:1400px) and (orientation:landscape) and (any-pointer:coarse){.shell{--screen-h:100dvh}}}
+
+/* V14: full-height portrait, including narrow embedded iPad webviews.
+   The measured viewport wins over the old stacked phone breakpoint. */
+.shell.portrait-view{position:relative;display:block;width:100%;height:var(--view-h,100vh);
+  min-height:var(--view-h,100vh);padding:0;overflow:hidden;isolation:isolate}
+.shell.portrait-view .scene{position:absolute;top:0;left:var(--view-x,0px);width:var(--view-stage-w,100%);
+  height:var(--view-h,100vh);aspect-ratio:auto;overflow:hidden;flex-shrink:0}
+.shell.portrait-view .scene::after{display:none}
+.shell.portrait-view .handle{width:clamp(44px,4.5%,84px);height:clamp(44px,8%,80px)}
+.shell.portrait-view>.panel{position:absolute;z-index:11;display:block;left:auto;right:max(3%,env(safe-area-inset-right));
+  top:clamp(16px,38%,calc(100% - 344px));width:min(48%,440px);height:auto;
+  max-height:calc(62% - 18px);padding:clamp(16px,2.8vw,30px);margin:0;
+  overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+  opacity:0;visibility:hidden;animation:none;transform:translate(14px,8px) scale(.98)}
+.shell.portrait-view>.panel h1{font-size:clamp(27px,3vw,42px);margin-bottom:14px}
+.shell.portrait-view>.panel[dir="rtl"] h1{font-size:clamp(24px,2.6vw,36px)}
+.shell.portrait-view.compact-portrait>.panel{top:max(18%,env(safe-area-inset-top));right:5%;width:90%;max-width:440px;
+  max-height:44%;padding:clamp(12px,4vw,24px)}
+.shell.portrait-view.compact-portrait>.panel h1{font-size:clamp(24px,6.2vw,34px);margin-bottom:10px}
+.shell.portrait-view.compact-portrait>.panel[dir="rtl"] h1{font-size:clamp(23px,5.8vw,32px)}
+.shell.portrait-view>.panel.revealed{visibility:visible;opacity:1;animation:none;transform:none}
+
 </style>
 </head>
 <body>
@@ -100,9 +122,50 @@ let doorProgress=0,doorFrom=0,doorTarget=0,doorStart=0,doorDuration=1400,lastDoo
 const start=performance.now();
 const smooth=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t)};
 
-function layout(){ if(mobile.matches||tablet.matches){if(panel.parentNode!==shell)shell.append(panel)}else if(panel.parentNode!==scene)scene.append(panel);resize();}
+// Use the actual visible viewport rather than an iPad model or a fixed CSS width.
+function portraitGeometry(w,h){
+  const compact=w<651, stageW=Math.max(w,h*1672/941);
+  const anchor=compact?.35:.26;
+  let offset=Math.max(w-stageW,Math.min(0,w*anchor-stageW*.196));
+  // Keep the knob reachable even at the open pose on tall narrow displays.
+  offset=Math.min(0,Math.max(offset,26-stageW*.1325));
+  return {compact,stageW,offset};
+}
+let lastViewport=null,layoutFrame=0;
+function layout(){
+  const vv=window.visualViewport, w=Math.max(1,document.documentElement.clientWidth||window.innerWidth);
+  const layoutHeight=Math.max(1,window.innerHeight||document.documentElement.clientHeight);
+  let h=Math.round(vv&&Math.abs(vv.scale-1)<.03&&vv.height>0?vv.height:layoutHeight);
+  const fieldFocused=panel.contains(document.activeElement)&&/^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName||'');
+  // A software keyboard should not shrink or reposition the lighthouse while typing.
+  if(lastViewport&&fieldFocused&&Math.abs(lastViewport.w-w)<3&&h<lastViewport.h*.8)h=lastViewport.h;
+  const portrait=w<h;
+  lastViewport={w,h};
+  shell.classList.toggle('portrait-view',portrait);
+  if(portrait){
+    const p=portraitGeometry(w,h);
+    shell.classList.toggle('compact-portrait',p.compact);
+    shell.style.setProperty('--view-h',h+'px');
+    shell.style.setProperty('--view-stage-w',p.stageW.toFixed(3)+'px');
+    shell.style.setProperty('--view-x',p.offset.toFixed(3)+'px');
+  }else{
+    shell.classList.remove('compact-portrait');
+    for(const prop of ['--view-h','--view-stage-w','--view-x'])shell.style.removeProperty(prop);
+  }
+  if(portrait||mobile.matches||tablet.matches){if(panel.parentNode!==shell)shell.append(panel)}
+  else if(panel.parentNode!==scene)scene.append(panel);
+  resize();
+}
+function queueLayout(){if(layoutFrame)return;layoutFrame=requestAnimationFrame(()=>{layoutFrame=0;layout()})}
+
 function resize(){const rect=scene.getBoundingClientRect();scale=Math.min(devicePixelRatio||1,1.5,Math.sqrt(3000000/Math.max(1,rect.width*rect.height))); W=Math.max(1,Math.round(rect.width*scale));H=Math.max(1,Math.round(rect.height*scale));for(const c of [ocean,fx,fixture,doorMotion,...(fallbackCanvas?[fallbackCanvas]:[])]){if(c.width!==W)c.width=W;if(c.height!==H)c.height=H}if(gl)gl.viewport(0,0,W,H)}
-new ResizeObserver(resize).observe(scene);mobile.addEventListener('change',layout);tablet.addEventListener('change',layout);layout();
+if(window.ResizeObserver)new ResizeObserver(resize).observe(scene);
+mobile.addEventListener('change',queueLayout);tablet.addEventListener('change',queueLayout);
+window.addEventListener('resize',queueLayout,{passive:true});
+window.addEventListener('orientationchange',queueLayout,{passive:true});
+window.addEventListener('pageshow',queueLayout,{passive:true});
+if(window.visualViewport)window.visualViewport.addEventListener('resize',queueLayout,{passive:true});
+layout();
 // Ocean rendering: GPU first, Canvas 2D fallback for older devices.
 function initGL(){
 try{
